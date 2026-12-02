@@ -1130,7 +1130,7 @@ static void R_CreateGraphicsPipeline (vulkan_pipeline_t *pipeline, pipeline_crea
 		depth_stencil.back = depth_stencil.front;
 	}
 	infos->graphics_pipeline.pDepthStencilState = &depth_stencil;
-	const VkResult err = vkCreateGraphicsPipelines (vulkan_globals.device, VK_NULL_HANDLE, 1, &infos->graphics_pipeline, NULL, &pipeline->handle);
+	const VkResult err = vkCreateGraphicsPipelines (vulkan_globals.device, vulkan_globals.pipeline_cache, 1, &infos->graphics_pipeline, NULL, &pipeline->handle);
 	if (err != VK_SUCCESS)
 		Sys_Error ("vkCreateGraphicsPipelines failed (%s) with code %i", name, (int)err);
 	pipeline->layout = layout;
@@ -1149,7 +1149,7 @@ static void R_CreateGraphicsPipeline (vulkan_pipeline_t *pipeline, pipeline_crea
 		VkGraphicsPipelineCreateInfo create_info = infos->graphics_pipeline;
 		create_info.renderPass = binding->render_pass[MAIN_RENDER_PASS_STENCIL_CLEAR];
 		create_info.subpass = binding->subpass;
-		const VkResult instance_err = vkCreateGraphicsPipelines (vulkan_globals.device, VK_NULL_HANDLE, 1, &create_info, NULL, &instance->handle);
+		const VkResult instance_err = vkCreateGraphicsPipelines (vulkan_globals.device, vulkan_globals.pipeline_cache, 1, &create_info, NULL, &instance->handle);
 		if (instance_err != VK_SUCCESS)
 			Sys_Error ("vkCreateGraphicsPipelines failed (%s instance) with code %i", name, (int)instance_err);
 		instance->binding = *binding;
@@ -1186,7 +1186,7 @@ static void R_CreateComputePipeline (
 	create_info.stage.pSpecializationInfo = specialization_info;
 	create_info.layout = pipeline->layout.handle;
 
-	const VkResult err = vkCreateComputePipelines (vulkan_globals.device, VK_NULL_HANDLE, 1, &create_info, NULL, &pipeline->handle);
+	const VkResult err = vkCreateComputePipelines (vulkan_globals.device, vulkan_globals.pipeline_cache, 1, &create_info, NULL, &pipeline->handle);
 	if (err != VK_SUCCESS)
 	{
 		pipeline->handle = VK_NULL_HANDLE;
@@ -2406,6 +2406,153 @@ static void R_DestroyShaderModules ()
 	DESTROY_SHADER_MODULE (skinning_8_comp);
 }
 
+static char		pipeline_cache_path[MAX_OSPATH];
+static size_t	loaded_pipeline_cache_size;
+static uint64_t loaded_pipeline_cache_hash;
+
+static uint64_t R_HashPipelineCacheData (const void *data, size_t size)
+{
+	const uint8_t *bytes = (const uint8_t *)data;
+	uint64_t	   hash = 14695981039346656037ULL;
+	for (size_t i = 0; i < size; ++i)
+	{
+		hash ^= bytes[i];
+		hash *= 1099511628211ULL;
+	}
+	return hash;
+}
+
+static void R_InitPipelineCache (void)
+{
+	if (vulkan_globals.pipeline_cache != VK_NULL_HANDLE)
+		return;
+
+	pipeline_cache_path[0] = '\0';
+	loaded_pipeline_cache_size = 0;
+	loaded_pipeline_cache_hash = 0;
+
+	void  *initial_data = NULL;
+	size_t initial_size = 0;
+	char   cache_dir[MAX_OSPATH];
+	if (Sys_GetCacheDir (cache_dir, sizeof (cache_dir)))
+	{
+		int n = q_snprintf (
+			pipeline_cache_path, sizeof (pipeline_cache_path), "%s/pipeline_cache_%04x_%04x.bin", cache_dir,
+			vulkan_globals.device_properties.vendorID, vulkan_globals.device_properties.deviceID);
+		if (n <= 0 || (size_t)n >= sizeof (pipeline_cache_path))
+			pipeline_cache_path[0] = '\0';
+	}
+
+	if (pipeline_cache_path[0])
+	{
+		FILE *f = Sys_fopen (pipeline_cache_path, "rb");
+		if (f)
+		{
+			if (fseek (f, 0, SEEK_END) == 0)
+			{
+				long file_size = ftell (f);
+				if (file_size > 0 && file_size <= 128 * 1024 * 1024 && fseek (f, 0, SEEK_SET) == 0)
+				{
+					initial_data = Mem_Alloc ((size_t)file_size);
+					if (fread (initial_data, 1, (size_t)file_size, f) == (size_t)file_size)
+					{
+						initial_size = (size_t)file_size;
+						loaded_pipeline_cache_size = initial_size;
+						loaded_pipeline_cache_hash = R_HashPipelineCacheData (initial_data, initial_size);
+					}
+					else
+					{
+						Mem_Free (initial_data);
+						initial_data = NULL;
+					}
+				}
+			}
+			fclose (f);
+		}
+	}
+
+	ZEROED_STRUCT (VkPipelineCacheCreateInfo, create_info);
+	create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+	create_info.initialDataSize = initial_size;
+	create_info.pInitialData = initial_data;
+
+	VkResult err = vkCreatePipelineCache (vulkan_globals.device, &create_info, NULL, &vulkan_globals.pipeline_cache);
+	if (err != VK_SUCCESS && initial_data)
+	{
+		create_info.initialDataSize = 0;
+		create_info.pInitialData = NULL;
+		loaded_pipeline_cache_size = 0;
+		loaded_pipeline_cache_hash = 0;
+		err = vkCreatePipelineCache (vulkan_globals.device, &create_info, NULL, &vulkan_globals.pipeline_cache);
+	}
+	if (initial_data)
+		Mem_Free (initial_data);
+
+	if (err != VK_SUCCESS)
+	{
+		vulkan_globals.pipeline_cache = VK_NULL_HANDLE;
+		Sys_Printf ("vkCreatePipelineCache failed with code %i; continuing without pipeline cache\n", (int)err);
+	}
+}
+
+static void R_SavePipelineCache (void)
+{
+	if (vulkan_globals.pipeline_cache == VK_NULL_HANDLE || !pipeline_cache_path[0])
+		return;
+
+	size_t data_size = 0;
+	if (vkGetPipelineCacheData (vulkan_globals.device, vulkan_globals.pipeline_cache, &data_size, NULL) != VK_SUCCESS || data_size == 0)
+		return;
+
+	void *data = Mem_Alloc (data_size);
+	if (vkGetPipelineCacheData (vulkan_globals.device, vulkan_globals.pipeline_cache, &data_size, data) != VK_SUCCESS || data_size == 0)
+	{
+		Mem_Free (data);
+		return;
+	}
+
+	const uint64_t hash = R_HashPipelineCacheData (data, data_size);
+	if (data_size == loaded_pipeline_cache_size && hash == loaded_pipeline_cache_hash)
+	{
+		Mem_Free (data);
+		return;
+	}
+
+	char tmp_path[MAX_OSPATH];
+	int	 n = q_snprintf (tmp_path, sizeof (tmp_path), "%s.tmp", pipeline_cache_path);
+	if (n <= 0 || (size_t)n >= sizeof (tmp_path))
+	{
+		Mem_Free (data);
+		return;
+	}
+
+	FILE *f = Sys_fopen (tmp_path, "wb");
+	if (f)
+	{
+		const size_t written = fwrite (data, 1, data_size, f);
+		const int	 closed = fclose (f);
+		if (written == data_size && closed == 0 && Sys_rename (tmp_path, pipeline_cache_path) == 0)
+		{
+			loaded_pipeline_cache_size = data_size;
+			loaded_pipeline_cache_hash = hash;
+		}
+		else
+			Sys_remove (tmp_path);
+	}
+
+	Mem_Free (data);
+}
+
+void R_DestroyPipelineCache (void)
+{
+	if (vulkan_globals.device != VK_NULL_HANDLE && vulkan_globals.pipeline_cache != VK_NULL_HANDLE)
+		vkDestroyPipelineCache (vulkan_globals.device, vulkan_globals.pipeline_cache, NULL);
+	vulkan_globals.pipeline_cache = VK_NULL_HANDLE;
+	loaded_pipeline_cache_size = 0;
+	loaded_pipeline_cache_hash = 0;
+	pipeline_cache_path[0] = '\0';
+}
+
 /*
 ===============
 R_CreatePipelines
@@ -2415,6 +2562,7 @@ void R_CreatePipelines ()
 {
 	Sys_Printf ("Creating pipelines\n");
 
+	R_InitPipelineCache ();
 	R_CreateShaderModules ();
 	R_InitVertexAttributes ();
 
@@ -2436,6 +2584,7 @@ void R_CreatePipelines ()
 	R_CreateAnimComputePipelines ();
 
 	R_DestroyShaderModules ();
+	R_SavePipelineCache ();
 }
 
 /*

@@ -767,6 +767,37 @@ void Sys_mkdir (const char *path)
 		Sys_Error ("Unable to create directory %s", path);
 }
 
+qboolean Sys_GetCacheDir (char *dst, size_t dstsize)
+{
+	if (!dst || dstsize == 0)
+		return false;
+
+	const wchar_t *local_appdata = _wgetenv (L"LOCALAPPDATA");
+	if (local_appdata && local_appdata[0])
+	{
+		char utf8_path[MAX_OSPATH];
+		WideStringToUTF8 (local_appdata, utf8_path, sizeof (utf8_path));
+		int n = q_snprintf (dst, dstsize, "%s\\vkQuake", utf8_path);
+		return n > 0 && (size_t)n < dstsize;
+	}
+
+	char *pref_path = SDL_GetPrefPath ("", "vkQuake");
+	if (!pref_path)
+		return false;
+	size_t len = strlen (pref_path);
+	while (len > 1 && (pref_path[len - 1] == '\\' || pref_path[len - 1] == '/'))
+		--len;
+	if (len >= dstsize)
+	{
+		SDL_free (pref_path);
+		return false;
+	}
+	memcpy (dst, pref_path, len);
+	dst[len] = '\0';
+	SDL_free (pref_path);
+	return true;
+}
+
 static const char errortxt1[] = "\nERROR-OUT BEGIN\n\n";
 static const char errortxt2[] = "\nQUAKE ERROR: ";
 

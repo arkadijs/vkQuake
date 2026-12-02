@@ -645,6 +645,50 @@ void Sys_mkdir (const char *path)
 	}
 }
 
+qboolean Sys_GetCacheDir (char *dst, size_t dstsize)
+{
+	if (!dst || dstsize == 0)
+		return false;
+
+#ifdef PLATFORM_OSX
+	const char *home = getenv ("HOME");
+	if (home && home[0])
+	{
+		int n = q_snprintf (dst, dstsize, "%s/Library/Caches/vkQuake", home);
+		return n > 0 && (size_t)n < dstsize;
+	}
+#else
+	const char *xdg_cache = getenv ("XDG_CACHE_HOME");
+	if (xdg_cache && xdg_cache[0])
+	{
+		int n = q_snprintf (dst, dstsize, "%s/vkQuake", xdg_cache);
+		return n > 0 && (size_t)n < dstsize;
+	}
+	const char *home = getenv ("HOME");
+	if (home && home[0])
+	{
+		int n = q_snprintf (dst, dstsize, "%s/.cache/vkQuake", home);
+		return n > 0 && (size_t)n < dstsize;
+	}
+#endif
+
+	char *pref_path = SDL_GetPrefPath ("", "vkQuake");
+	if (!pref_path)
+		return false;
+	size_t len = strlen (pref_path);
+	while (len > 1 && pref_path[len - 1] == '/')
+		--len;
+	if (len >= dstsize)
+	{
+		SDL_free (pref_path);
+		return false;
+	}
+	memcpy (dst, pref_path, len);
+	dst[len] = '\0';
+	SDL_free (pref_path);
+	return true;
+}
+
 static const char errortxt1[] = "\nERROR-OUT BEGIN\n\n";
 static const char errortxt2[] = "\nQUAKE ERROR: ";
 

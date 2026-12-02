@@ -87,6 +87,9 @@ int	  Sys_rename (const char *from, const char *to);
 
 void Sys_mkdir (const char *path);
 
+/* returns the per-user cache directory path; returns false on failure. */
+qboolean Sys_GetCacheDir (char *dst, size_t dstsize);
+
 /* returns an FS entity type, i.e. FS_ENT_FILE or FS_ENT_DIRECTORY.
  * returns FS_ENT_NONE (0) if no such file or directory is present. */
 int Sys_FileType (const char *path);

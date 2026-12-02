@@ -321,6 +321,7 @@ typedef struct cb_context_s
 typedef struct
 {
 	VkDevice						 device;
+	VkPipelineCache					 pipeline_cache;
 	qboolean						 device_idle;
 	int								 validation; // 0: off, 1: standard, 2: standard + synchronization, 3: GPU-assisted only
 	qboolean						 debug_utils;
@@ -817,6 +818,7 @@ void R_InitSamplers ();
 void R_CreatePipelineLayouts ();
 void R_CreatePipelines ();
 void R_DestroyPipelines ();
+void R_DestroyPipelineCache (void);
 
 #define MAX_PUSH_CONSTANT_SIZE 128 // Vulkan guaranteed minimum maxPushConstantsSize
 
