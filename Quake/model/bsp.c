@@ -300,7 +300,8 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 
 		// now create the warpimage, using dummy data from the hunk to create the initial image
 		q_snprintf (texturename, sizeof (texturename), "%s_warp", texturename);
-		tx->warpimage = TexMgr_LoadImage (mod, texturename, WARPIMAGESIZE, WARPIMAGESIZE, SRC_RGBA, NULL, "", 0, TEXPREF_NOPICMIP | TEXPREF_WARPIMAGE);
+		const int warpsize = R_GetWarpSize ();
+		tx->warpimage = TexMgr_LoadImage (mod, texturename, warpsize, warpsize, SRC_RGBA, NULL, "", 0, TEXPREF_NOPICMIP | TEXPREF_WARPIMAGE);
 		Atomic_StoreUInt32 (&tx->update_warp, true);
 	}
 	else // regular texture

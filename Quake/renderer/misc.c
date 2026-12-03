@@ -1188,6 +1188,28 @@ void R_CreateDescriptorSetLayouts ()
 	}
 
 	{
+		ZEROED_STRUCT_ARRAY (VkDescriptorSetLayoutBinding, warp_cs_write_layout_bindings, WARPIMAGEMIPS);
+		for (int mip = 0; mip < WARPIMAGEMIPS; ++mip)
+		{
+			warp_cs_write_layout_bindings[mip].binding = mip;
+			warp_cs_write_layout_bindings[mip].descriptorCount = 1;
+			warp_cs_write_layout_bindings[mip].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			warp_cs_write_layout_bindings[mip].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+		}
+
+		descriptor_set_layout_create_info.bindingCount = WARPIMAGEMIPS;
+		descriptor_set_layout_create_info.pBindings = warp_cs_write_layout_bindings;
+
+		memset (&vulkan_globals.warp_cs_write_set_layout, 0, sizeof (vulkan_globals.warp_cs_write_set_layout));
+		vulkan_globals.warp_cs_write_set_layout.num_storage_images = WARPIMAGEMIPS;
+
+		err = vkCreateDescriptorSetLayout (vulkan_globals.device, &descriptor_set_layout_create_info, NULL, &vulkan_globals.warp_cs_write_set_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateDescriptorSetLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.warp_cs_write_set_layout.handle, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, "warp storage images");
+	}
+
+	{
 		int num_descriptors = 0;
 		ZEROED_STRUCT_ARRAY (VkDescriptorSetLayoutBinding, lightmap_compute_layout_bindings, 10);
 		lightmap_compute_layout_bindings[0].binding = num_descriptors++;
@@ -1649,6 +1671,10 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_waterquality);
 	Cvar_RegisterVariable (&r_waterwarp);
 	Cvar_RegisterVariable (&r_waterwarpcompute);
+	if (vulkan_globals.device_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+		r_warpsize.string = "256";
+	Cvar_RegisterVariable (&r_warpsize);
+	Cvar_SetCallback (&r_warpsize, R_WarpSizeChanged_f);
 	Cvar_RegisterVariable (&r_flatlightstyles);
 	Cvar_RegisterVariable (&r_lerplightstyles);
 	Cvar_RegisterVariable (&r_entdlightscale);

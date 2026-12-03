@@ -1277,9 +1277,12 @@ void GL_SetCanvas (cb_context_t *cbx, canvastype newcanvas)
 		}
 		break;
 	case CANVAS_WARPIMAGE:
+	{
+		const int warpsize = R_GetWarpSize ();
 		GL_OrthoMatrix (cbx, 0, 128, 0, 128, -99999, 99999);
-		GL_Viewport (cbx, 0, glheight - WARPIMAGESIZE, WARPIMAGESIZE, WARPIMAGESIZE, 0.0f, 1.0f);
+		GL_Viewport (cbx, 0, glheight - warpsize, warpsize, warpsize, 0.0f, 1.0f);
 		break;
+	}
 	case CANVAS_CROSSHAIR: // 0,0 is center of viewport
 		s = CLAMP (1.0, scr_crosshairscale.value, 10.0);
 		GL_OrthoMatrix (cbx, scr_vrect.width / -2 / s, scr_vrect.width / 2 / s, scr_vrect.height / 2 / s, scr_vrect.height / -2 / s, -99999, 99999);

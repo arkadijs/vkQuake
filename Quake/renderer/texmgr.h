@@ -85,6 +85,7 @@ typedef struct gltexture_s
 	VkImage				image;
 	VkImageView			image_view;
 	VkImageView			target_image_view;
+	VkImageView			mip_image_views[WARPIMAGEMIPS];
 	glheapallocation_t *allocation;
 	VkDescriptorSet		descriptor_set;
 	VkFramebuffer		frame_buffer;
@@ -116,6 +117,7 @@ void		 TexMgr_Init (void);
 void		 TexMgr_DeleteTextureObjects (void);
 void		 TexMgr_CollectGarbage (void);
 void		 TexMgr_LoadPalette (void);
+void		 TexMgr_ResizeWarpImages (void);
 
 // IMAGE LOADING
 gltexture_t *TexMgr_LoadImage (

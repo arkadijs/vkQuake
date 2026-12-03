@@ -451,6 +451,7 @@ typedef struct
 	VkDescriptorSet			 screen_effects_desc_set;
 	vulkan_desc_set_layout_t screen_effects_set_layout;
 	vulkan_desc_set_layout_t single_texture_cs_write_set_layout;
+	vulkan_desc_set_layout_t warp_cs_write_set_layout;
 	vulkan_desc_set_layout_t lightmap_compute_set_layout;
 	VkDescriptorSet			 indirect_compute_desc_set;
 	vulkan_desc_set_layout_t indirect_compute_set_layout;
@@ -542,6 +543,9 @@ extern cvar_t r_drawviewmodel;
 extern cvar_t scr_speeds;
 extern cvar_t r_pos;
 extern cvar_t r_waterwarp;
+extern cvar_t r_warpsize;
+int			  R_GetWarpSize (void);
+void		  R_WarpSizeChanged_f (cvar_t *var);
 extern cvar_t r_fullbright;
 extern cvar_t r_lightmap;
 extern cvar_t r_wateralpha;

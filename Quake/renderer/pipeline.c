@@ -368,12 +368,12 @@ void R_CreatePipelineLayouts ()
 		// Texture warp
 		VkDescriptorSetLayout tex_warp_descriptor_set_layouts[2] = {
 			vulkan_globals.single_texture_set_layout.handle,
-			vulkan_globals.single_texture_cs_write_set_layout.handle,
+			vulkan_globals.warp_cs_write_set_layout.handle,
 		};
 
 		ZEROED_STRUCT (VkPushConstantRange, push_constant_range);
 		push_constant_range.offset = 0;
-		push_constant_range.size = 1 * sizeof (float);
+		push_constant_range.size = 2 * sizeof (float);
 		push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
 		ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);

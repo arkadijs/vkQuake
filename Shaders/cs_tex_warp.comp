@@ -5,11 +5,16 @@
 layout (push_constant) uniform PushConsts
 {
 	float time;
+	float warpsize_rcp;
 }
 push_constants;
 
 layout (set = 0, binding = 0) uniform sampler2D input_tex;
-layout (set = 1, binding = 0, rgba8) uniform writeonly image2D output_image;
+layout (set = 1, binding = 0, rgba8) uniform writeonly image2D output_mip0;
+layout (set = 1, binding = 1, rgba8) uniform writeonly image2D output_mip1;
+layout (set = 1, binding = 2, rgba8) uniform writeonly image2D output_mip2;
+layout (set = 1, binding = 3, rgba8) uniform writeonly image2D output_mip3;
+layout (set = 1, binding = 4, rgba8) uniform writeonly image2D output_mip4;
 
 // This matches the turbsin lookup table (renderer/warp_sin.h)
 float turbsin (float t)
@@ -24,17 +29,60 @@ float warp_calc (float s, float t)
 	return ((s + turbsin (a)) * (1.0f / 64.0f));
 }
 
+vec4 sample_warp (ivec2 coord)
+{
+	const float posX = float (coord.x) * push_constants.warpsize_rcp;
+	const float posY = 1.0f - (float (coord.y) * push_constants.warpsize_rcp);
+	const float texX = warp_calc (posX * 128.0f, posY * 128.0f);
+	const float texY = 1.0f - warp_calc (posY * 128.0f, posX * 128.0f);
+	return texture (input_tex, vec2 (texX, texY));
+}
+
+shared vec4 lds[8][8];
+
 layout (local_size_x = 8, local_size_y = 8) in;
 void main ()
 {
-	const float WARPIMAGESIZE_RCP = 1.0f / 512.0f;
+	const uint lx = gl_LocalInvocationID.x;
+	const uint ly = gl_LocalInvocationID.y;
+	const ivec2 gx_gy = ivec2 (gl_GlobalInvocationID.xy);
+	const ivec2 wg_xy = ivec2 (gl_WorkGroupID.xy);
+	const ivec2 base_xy = gx_gy * 2;
 
-	const float posX = float (gl_GlobalInvocationID.x) * WARPIMAGESIZE_RCP;
-	const float posY = 1.0f - (float (gl_GlobalInvocationID.y) * WARPIMAGESIZE_RCP);
+	const vec4 c00 = sample_warp (base_xy + ivec2 (0, 0));
+	const vec4 c10 = sample_warp (base_xy + ivec2 (1, 0));
+	const vec4 c01 = sample_warp (base_xy + ivec2 (0, 1));
+	const vec4 c11 = sample_warp (base_xy + ivec2 (1, 1));
 
-	const float texX = warp_calc (posX * 128.0f, posY * 128.0f);
-	const float texY = 1.0f - warp_calc (posY * 128.0f, posX * 128.0f);
+	imageStore (output_mip0, base_xy + ivec2 (0, 0), c00);
+	imageStore (output_mip0, base_xy + ivec2 (1, 0), c10);
+	imageStore (output_mip0, base_xy + ivec2 (0, 1), c01);
+	imageStore (output_mip0, base_xy + ivec2 (1, 1), c11);
 
-	vec4 value = texture (input_tex, vec2 (texX, texY));
-	imageStore (output_image, ivec2 (gl_GlobalInvocationID.xy), value);
+	const vec4 avg0 = 0.25f * (c00 + c10 + c01 + c11);
+	imageStore (output_mip1, gx_gy, avg0);
+	lds[ly][lx] = avg0;
+	barrier ();
+
+	if ((lx & 1u) == 0u && (ly & 1u) == 0u)
+	{
+		const vec4 avg1 = 0.25f * (lds[ly][lx] + lds[ly][lx + 1u] + lds[ly + 1u][lx] + lds[ly + 1u][lx + 1u]);
+		imageStore (output_mip2, wg_xy * 4 + ivec2 (int (lx >> 1u), int (ly >> 1u)), avg1);
+		lds[ly][lx] = avg1;
+	}
+	barrier ();
+
+	if ((lx & 3u) == 0u && (ly & 3u) == 0u)
+	{
+		const vec4 avg2 = 0.25f * (lds[ly][lx] + lds[ly][lx + 2u] + lds[ly + 2u][lx] + lds[ly + 2u][lx + 2u]);
+		imageStore (output_mip3, wg_xy * 2 + ivec2 (int (lx >> 2u), int (ly >> 2u)), avg2);
+		lds[ly][lx] = avg2;
+	}
+	barrier ();
+
+	if (lx == 0u && ly == 0u)
+	{
+		const vec4 avg3 = 0.25f * (lds[0][0] + lds[0][4] + lds[4][0] + lds[4][4]);
+		imageStore (output_mip4, wg_xy, avg3);
+	}
 }

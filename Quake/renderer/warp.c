@@ -28,6 +28,37 @@ extern cvar_t r_drawflat;
 cvar_t r_waterquality = {"r_waterquality", "8", CVAR_NONE};
 cvar_t r_waterwarp = {"r_waterwarp", "1", CVAR_ARCHIVE};
 cvar_t r_waterwarpcompute = {"r_waterwarpcompute", "1", CVAR_ARCHIVE};
+cvar_t r_warpsize = {"r_warpsize", "512", CVAR_ARCHIVE};
+
+int R_GetWarpSize (void)
+{
+	const int val = (int)r_warpsize.value;
+	if (val <= 128)
+		return 128;
+	if (val <= 256)
+		return 256;
+	return 512;
+}
+
+void R_WarpSizeChanged_f (cvar_t *var)
+{
+	(void)var;
+	TexMgr_ResizeWarpImages ();
+	for (int j = 1; j < MAX_MODELS; j++)
+	{
+		qmodel_t *m = cl.model_precache[j];
+		if (!m)
+			break;
+		if (m->name[0] == '*')
+			continue;
+		for (int i = 0; i < m->numtextures; ++i)
+		{
+			texture_t *tx = m->textures[i];
+			if (tx && tx->warpimage)
+				Atomic_StoreUInt32 (&tx->update_warp, true);
+		}
+	}
+}
 
 float turbsin[] = {
 #include "warp_sin.h"
@@ -47,8 +78,8 @@ static void R_RasterWarpTexture (cb_context_t *cbx, texture_t *tx, float warptes
 	VkRect2D render_area;
 	render_area.offset.x = 0;
 	render_area.offset.y = 0;
-	render_area.extent.width = WARPIMAGESIZE;
-	render_area.extent.height = WARPIMAGESIZE;
+	render_area.extent.width = tx->warpimage->width;
+	render_area.extent.height = tx->warpimage->height;
 
 	ZEROED_STRUCT (VkRenderPassBeginInfo, render_pass_begin_info);
 	render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -119,15 +150,16 @@ R_ComputeWarpTexture
 */
 static void R_ComputeWarpTexture (cb_context_t *cbx, texture_t *tx, float warptess)
 {
-	// render warp
-	const float time = cl.time;
+	(void)warptess;
+	// render warp + all 5 mip levels in a single compute dispatch
+	const float push_constants[2] = {(float)cl.time, 1.0f / (float)tx->warpimage->width};
 	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_COMPUTE, vulkan_globals.cs_tex_warp_pipeline);
 	VkDescriptorSet sets[2] = {tx->gltexture->descriptor_set, tx->warpimage->storage_descriptor_set};
 	if (r_lightmap_cheatsafe)
 		sets[0] = whitetexture->descriptor_set;
 	vkCmdBindDescriptorSets (cbx->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vulkan_globals.cs_tex_warp_pipeline.layout.handle, 0, 2, sets, 0, NULL);
-	R_PushConstants (cbx, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (float), &time);
-	vkCmdDispatch (cbx->cb, WARPIMAGESIZE / 8, WARPIMAGESIZE / 8, 1);
+	R_PushConstants (cbx, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (push_constants), push_constants);
+	vkCmdDispatch (cbx->cb, tx->warpimage->width / 16, tx->warpimage->height / 16, 1);
 }
 
 /*
@@ -200,20 +232,45 @@ void R_UpdateWarpTextures (void *unused)
 		}
 	}
 
-	// Transfer mips from UNDEFINED to GENERAL layout
+	if (num_warp_textures == 0)
+	{
+		R_EndDebugUtilsLabel (cbx);
+		return;
+	}
+
 	if (r_waterwarpcompute.value)
+	{
+		// Transfer mips from UNDEFINED to GENERAL layout
 		vkCmdPipelineBarrier (
 			cbx->cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, num_warp_textures, warp_image_barriers);
 
-	// Render warp to top mips
+		// Compute all 5 mip levels per dirty warp texture in one dispatch
+		for (i = 0; i < num_warp_textures; ++i)
+		{
+			tx = warp_textures[i];
+			R_ComputeWarpTexture (cbx, tx, warptess);
+
+			VkImageMemoryBarrier *image_barrier = &warp_image_barriers[i];
+			image_barrier->srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			image_barrier->dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			image_barrier->oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+			image_barrier->newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+			Atomic_StoreUInt32 (&tx->update_warp, false);
+		}
+
+		vkCmdPipelineBarrier (
+			cbx->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, num_warp_textures, warp_image_barriers);
+
+		R_EndDebugUtilsLabel (cbx);
+		return;
+	}
+
+	// Raster fallback: render warp to top mips, then generate mip chains via vkCmdBlitImage
 	for (i = 0; i < num_warp_textures; ++i)
 	{
 		tx = warp_textures[i];
-
-		if (r_waterwarpcompute.value)
-			R_ComputeWarpTexture (cbx, tx, warptess);
-		else
-			R_RasterWarpTexture (cbx, tx, warptess);
+		R_RasterWarpTexture (cbx, tx, warptess);
 
 		VkImageMemoryBarrier *image_barrier = &warp_image_barriers[i];
 		image_barrier->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -236,25 +293,22 @@ void R_UpdateWarpTextures (void *unused)
 	VkMemoryBarrier memory_barrier;
 	memory_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 	memory_barrier.pNext = NULL;
-	memory_barrier.srcAccessMask = r_waterwarpcompute.value ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	memory_barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	memory_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 
 	// Transfer all other mips from UNDEFINED to GENERAL layout
 	vkCmdPipelineBarrier (
-		cbx->cb,
-		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-			(r_waterwarpcompute.value ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-		VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &memory_barrier, 0, NULL, num_warp_textures, warp_image_barriers);
+		cbx->cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &memory_barrier,
+		0, NULL, num_warp_textures, warp_image_barriers);
 
 	// Generate mip chains
 	for (mip = 1; mip < WARPIMAGEMIPS; ++mip)
 	{
-		int srcSize = WARPIMAGESIZE >> (mip - 1);
-		int dstSize = WARPIMAGESIZE >> mip;
-
 		for (i = 0; i < num_warp_textures; ++i)
 		{
 			tx = warp_textures[i];
+			int srcSize = tx->warpimage->width >> (mip - 1);
+			int dstSize = tx->warpimage->width >> mip;
 
 			VkImageBlit region;
 			memset (&region, 0, sizeof (region));

@@ -1173,6 +1173,7 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 
 	TexMgr_SetFilterModes (glt);
 
+	memset (glt->mip_image_views, 0, sizeof (glt->mip_image_views));
 	if (warp_image || lightmap)
 	{
 		image_view_create_info.subresourceRange.levelCount = 1;
@@ -1180,6 +1181,18 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 		if (err != VK_SUCCESS)
 			Sys_Error ("vkCreateImageView failed with code %i", (int)err);
 		GL_SetObjectName ((uint64_t)glt->target_image_view, VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s target image view", glt->name));
+		if (warp_image)
+		{
+			glt->mip_image_views[0] = glt->target_image_view;
+			for (int mip = 1; mip < WARPIMAGEMIPS; ++mip)
+			{
+				image_view_create_info.subresourceRange.baseMipLevel = mip;
+				err = vkCreateImageView (vulkan_globals.device, &image_view_create_info, NULL, &glt->mip_image_views[mip]);
+				if (err != VK_SUCCESS)
+					Sys_Error ("vkCreateImageView failed with code %i", (int)err);
+				GL_SetObjectName ((uint64_t)glt->mip_image_views[mip], VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s mip %d view", glt->name, mip));
+			}
+		}
 	}
 	else
 	{
@@ -1206,23 +1219,26 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 	if (warp_image)
 	{
 		// Allocate and update descriptor for this texture
-		glt->storage_descriptor_set = R_AllocateDescriptorSet (&vulkan_globals.single_texture_cs_write_set_layout);
+		glt->storage_descriptor_set = R_AllocateDescriptorSet (&vulkan_globals.warp_cs_write_set_layout);
 		GL_SetObjectName ((uint64_t)glt->storage_descriptor_set, VK_OBJECT_TYPE_DESCRIPTOR_SET, va ("%s storage desc set", glt->name));
 
-		ZEROED_STRUCT (VkDescriptorImageInfo, output_image_info);
-		output_image_info.imageView = glt->target_image_view;
-		output_image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+		ZEROED_STRUCT_ARRAY (VkDescriptorImageInfo, output_image_infos, WARPIMAGEMIPS);
+		ZEROED_STRUCT_ARRAY (VkWriteDescriptorSet, storage_image_writes, WARPIMAGEMIPS);
+		for (int mip = 0; mip < WARPIMAGEMIPS; ++mip)
+		{
+			output_image_infos[mip].imageView = glt->mip_image_views[mip];
+			output_image_infos[mip].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-		ZEROED_STRUCT (VkWriteDescriptorSet, storage_image_write);
-		storage_image_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		storage_image_write.dstBinding = 0;
-		storage_image_write.dstArrayElement = 0;
-		storage_image_write.descriptorCount = 1;
-		storage_image_write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-		storage_image_write.dstSet = glt->storage_descriptor_set;
-		storage_image_write.pImageInfo = &output_image_info;
+			storage_image_writes[mip].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			storage_image_writes[mip].dstBinding = mip;
+			storage_image_writes[mip].dstArrayElement = 0;
+			storage_image_writes[mip].descriptorCount = 1;
+			storage_image_writes[mip].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			storage_image_writes[mip].dstSet = glt->storage_descriptor_set;
+			storage_image_writes[mip].pImageInfo = &output_image_infos[mip];
+		}
 
-		vkUpdateDescriptorSets (vulkan_globals.device, 1, &storage_image_write, 0, NULL);
+		vkUpdateDescriptorSets (vulkan_globals.device, WARPIMAGEMIPS, storage_image_writes, 0, NULL);
 	}
 	else
 	{
@@ -1717,6 +1733,7 @@ typedef struct
 {
 	VkImage				image;
 	VkImageView			target_image_view;
+	VkImageView			mip_image_views[WARPIMAGEMIPS];
 	VkImageView			image_view;
 	VkFramebuffer		frame_buffer;
 	VkDescriptorSet		descriptor_set;
@@ -1748,13 +1765,16 @@ void TexMgr_CollectGarbage (void)
 		garbage = &texture_garbage[i][current_garbage_index];
 		if (garbage->frame_buffer != VK_NULL_HANDLE)
 			vkDestroyFramebuffer (vulkan_globals.device, garbage->frame_buffer, NULL);
+		for (int mip = 1; mip < WARPIMAGEMIPS; ++mip)
+			if (garbage->mip_image_views[mip])
+				vkDestroyImageView (vulkan_globals.device, garbage->mip_image_views[mip], NULL);
 		if (garbage->target_image_view)
 			vkDestroyImageView (vulkan_globals.device, garbage->target_image_view, NULL);
 		vkDestroyImageView (vulkan_globals.device, garbage->image_view, NULL);
 		vkDestroyImage (vulkan_globals.device, garbage->image, NULL);
 		R_FreeDescriptorSet (garbage->descriptor_set, &vulkan_globals.single_texture_set_layout);
 		if (garbage->storage_descriptor_set)
-			R_FreeDescriptorSet (garbage->descriptor_set, &vulkan_globals.single_texture_cs_write_set_layout);
+			R_FreeDescriptorSet (garbage->storage_descriptor_set, &vulkan_globals.warp_cs_write_set_layout);
 
 		GL_HeapFree (texmgr_heap, garbage->allocation, &num_vulkan_tex_allocations);
 	}
@@ -1784,6 +1804,7 @@ static void GL_DeleteTexture (gltexture_t *texture)
 		garbage = &texture_garbage[garbage_index][current_garbage_index];
 		garbage->image = texture->image;
 		garbage->target_image_view = texture->target_image_view;
+		memcpy (garbage->mip_image_views, texture->mip_image_views, sizeof (garbage->mip_image_views));
 		garbage->image_view = texture->image_view;
 		garbage->frame_buffer = texture->frame_buffer;
 		garbage->descriptor_set = texture->descriptor_set;
@@ -1796,24 +1817,175 @@ static void GL_DeleteTexture (gltexture_t *texture)
 
 		if (texture->frame_buffer != VK_NULL_HANDLE)
 			vkDestroyFramebuffer (vulkan_globals.device, texture->frame_buffer, NULL);
+		for (int mip = 1; mip < WARPIMAGEMIPS; ++mip)
+			if (texture->mip_image_views[mip])
+				vkDestroyImageView (vulkan_globals.device, texture->mip_image_views[mip], NULL);
 		if (texture->target_image_view)
 			vkDestroyImageView (vulkan_globals.device, texture->target_image_view, NULL);
 		vkDestroyImageView (vulkan_globals.device, texture->image_view, NULL);
 		vkDestroyImage (vulkan_globals.device, texture->image, NULL);
 		R_FreeDescriptorSet (texture->descriptor_set, &vulkan_globals.single_texture_set_layout);
 		if (texture->storage_descriptor_set)
-			R_FreeDescriptorSet (texture->storage_descriptor_set, &vulkan_globals.single_texture_cs_write_set_layout);
+			R_FreeDescriptorSet (texture->storage_descriptor_set, &vulkan_globals.warp_cs_write_set_layout);
 
 		GL_HeapFree (texmgr_heap, texture->allocation, &num_vulkan_tex_allocations);
 	}
 
 	texture->frame_buffer = VK_NULL_HANDLE;
 	texture->target_image_view = VK_NULL_HANDLE;
+	memset (texture->mip_image_views, 0, sizeof (texture->mip_image_views));
 	texture->image_view = VK_NULL_HANDLE;
 	texture->image = VK_NULL_HANDLE;
 	texture->allocation = NULL;
 
 mutex_unlock:
+	SDL_UnlockMutex (texmgr_mutex);
+}
+
+void TexMgr_ResizeWarpImages (void)
+{
+	if (!vulkan_globals.device || !active_gltextures)
+		return;
+
+	const unsigned int new_size = (unsigned int)R_GetWarpSize ();
+	qboolean		   needs_resize = false;
+
+	SDL_LockMutex (texmgr_mutex);
+	for (gltexture_t *glt = active_gltextures; glt; glt = glt->next)
+	{
+		if ((glt->flags & TEXPREF_WARPIMAGE) && glt->image != VK_NULL_HANDLE && glt->width != new_size)
+		{
+			needs_resize = true;
+			break;
+		}
+	}
+	SDL_UnlockMutex (texmgr_mutex);
+
+	if (!needs_resize)
+		return;
+
+	GL_WaitForDeviceIdle ();
+	SDL_LockMutex (texmgr_mutex);
+
+	for (gltexture_t *glt = active_gltextures; glt; glt = glt->next)
+	{
+		if (!(glt->flags & TEXPREF_WARPIMAGE) || glt->image == VK_NULL_HANDLE || glt->width == new_size)
+			continue;
+
+		if (glt->frame_buffer != VK_NULL_HANDLE)
+			vkDestroyFramebuffer (vulkan_globals.device, glt->frame_buffer, NULL);
+		for (int mip = 1; mip < WARPIMAGEMIPS; ++mip)
+			if (glt->mip_image_views[mip])
+				vkDestroyImageView (vulkan_globals.device, glt->mip_image_views[mip], NULL);
+		if (glt->target_image_view)
+			vkDestroyImageView (vulkan_globals.device, glt->target_image_view, NULL);
+		vkDestroyImageView (vulkan_globals.device, glt->image_view, NULL);
+		vkDestroyImage (vulkan_globals.device, glt->image, NULL);
+		GL_HeapFree (texmgr_heap, glt->allocation, &num_vulkan_tex_allocations);
+
+		glt->width = new_size;
+		glt->height = new_size;
+		glt->source_width = new_size;
+		glt->source_height = new_size;
+
+		ZEROED_STRUCT (VkImageCreateInfo, image_create_info);
+		image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		image_create_info.imageType = VK_IMAGE_TYPE_2D;
+		image_create_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+		image_create_info.extent.width = new_size;
+		image_create_info.extent.height = new_size;
+		image_create_info.extent.depth = 1;
+		image_create_info.mipLevels = WARPIMAGEMIPS;
+		image_create_info.arrayLayers = 1;
+		image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+		image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+		image_create_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+								  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+		image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+		VkResult err = vkCreateImage (vulkan_globals.device, &image_create_info, NULL, &glt->image);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateImage failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)glt->image, VK_OBJECT_TYPE_IMAGE, va ("%s image", glt->name));
+
+		VkMemoryRequirements memory_requirements;
+		vkGetImageMemoryRequirements (vulkan_globals.device, glt->image, &memory_requirements);
+
+		glt->allocation = GL_HeapAllocate (texmgr_heap, memory_requirements.size, memory_requirements.alignment, &num_vulkan_tex_allocations);
+		err = vkBindImageMemory (vulkan_globals.device, glt->image, GL_HeapGetAllocationMemory (glt->allocation), GL_HeapGetAllocationOffset (glt->allocation));
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkBindImageMemory failed with code %i", (int)err);
+
+		ZEROED_STRUCT (VkImageViewCreateInfo, image_view_create_info);
+		image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		image_view_create_info.image = glt->image;
+		image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		image_view_create_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+		image_view_create_info.components.r = VK_COMPONENT_SWIZZLE_R;
+		image_view_create_info.components.g = VK_COMPONENT_SWIZZLE_G;
+		image_view_create_info.components.b = VK_COMPONENT_SWIZZLE_B;
+		image_view_create_info.components.a = VK_COMPONENT_SWIZZLE_A;
+		image_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		image_view_create_info.subresourceRange.baseMipLevel = 0;
+		image_view_create_info.subresourceRange.levelCount = WARPIMAGEMIPS;
+		image_view_create_info.subresourceRange.baseArrayLayer = 0;
+		image_view_create_info.subresourceRange.layerCount = 1;
+
+		err = vkCreateImageView (vulkan_globals.device, &image_view_create_info, NULL, &glt->image_view);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateImageView failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)glt->image_view, VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s image view", glt->name));
+
+		TexMgr_SetFilterModes (glt);
+
+		memset (glt->mip_image_views, 0, sizeof (glt->mip_image_views));
+		image_view_create_info.subresourceRange.levelCount = 1;
+		err = vkCreateImageView (vulkan_globals.device, &image_view_create_info, NULL, &glt->target_image_view);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateImageView failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)glt->target_image_view, VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s target image view", glt->name));
+		glt->mip_image_views[0] = glt->target_image_view;
+		for (int mip = 1; mip < WARPIMAGEMIPS; ++mip)
+		{
+			image_view_create_info.subresourceRange.baseMipLevel = mip;
+			err = vkCreateImageView (vulkan_globals.device, &image_view_create_info, NULL, &glt->mip_image_views[mip]);
+			if (err != VK_SUCCESS)
+				Sys_Error ("vkCreateImageView failed with code %i", (int)err);
+			GL_SetObjectName ((uint64_t)glt->mip_image_views[mip], VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s mip %d view", glt->name, mip));
+		}
+
+		ZEROED_STRUCT (VkFramebufferCreateInfo, framebuffer_create_info);
+		framebuffer_create_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+		framebuffer_create_info.renderPass = vulkan_globals.warp_render_pass;
+		framebuffer_create_info.attachmentCount = 1;
+		framebuffer_create_info.pAttachments = &glt->target_image_view;
+		framebuffer_create_info.width = new_size;
+		framebuffer_create_info.height = new_size;
+		framebuffer_create_info.layers = 1;
+		err = vkCreateFramebuffer (vulkan_globals.device, &framebuffer_create_info, NULL, &glt->frame_buffer);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateFramebuffer failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)glt->frame_buffer, VK_OBJECT_TYPE_FRAMEBUFFER, va ("%s framebuffer", glt->name));
+
+		ZEROED_STRUCT_ARRAY (VkDescriptorImageInfo, output_image_infos, WARPIMAGEMIPS);
+		ZEROED_STRUCT_ARRAY (VkWriteDescriptorSet, storage_image_writes, WARPIMAGEMIPS);
+		for (int mip = 0; mip < WARPIMAGEMIPS; ++mip)
+		{
+			output_image_infos[mip].imageView = glt->mip_image_views[mip];
+			output_image_infos[mip].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+			storage_image_writes[mip].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			storage_image_writes[mip].dstBinding = mip;
+			storage_image_writes[mip].dstArrayElement = 0;
+			storage_image_writes[mip].descriptorCount = 1;
+			storage_image_writes[mip].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			storage_image_writes[mip].dstSet = glt->storage_descriptor_set;
+			storage_image_writes[mip].pImageInfo = &output_image_infos[mip];
+		}
+		vkUpdateDescriptorSets (vulkan_globals.device, WARPIMAGEMIPS, storage_image_writes, 0, NULL);
+	}
+
 	SDL_UnlockMutex (texmgr_mutex);
 }
 
