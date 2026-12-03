@@ -185,7 +185,7 @@ static inline void CPUPause ()
 	_mm_pause ();
 #elif defined(USE_NEON)
 	// Always available on AArch64
-	asm volatile ("isb" ::);
+	asm volatile ("yield" ::: "memory");
 #endif
 }
 
@@ -436,6 +436,15 @@ void Tasks_Init (void)
 
 	// num_workers is overriden by -pinnedworkers number of fields
 	parse_pinned_workers ();
+	if (!num_pinned_workers)
+	{
+		const int perf_cores = Sys_GetPerformanceCores (pinned_workers_core_ids, TASKS_MAX_WORKERS);
+		if (perf_cores >= 2)
+		{
+			num_pinned_workers = perf_cores;
+			num_workers = perf_cores;
+		}
+	}
 
 	// Fill lookup table to avoid modulo in Task_ExecuteIndexed
 	for (int i = 0; i < num_workers; ++i)
@@ -451,6 +460,15 @@ void Tasks_Init (void)
 	for (int i = 0; i < num_workers; ++i)
 	{
 		SDL_DetachThread (SDL_CreateThread (Task_Worker, va ("Task_Worker_%d", i), (void *)(intptr_t)i));
+	}
+}
+
+void Tasks_PinMainThread (void)
+{
+	if (num_pinned_workers >= 2)
+	{
+		if (Sys_PinCurrentThreadMask (pinned_workers_core_ids, num_pinned_workers))
+			Con_DPrintf ("Tasks : Pinned main and %d worker threads to performance cores\n", num_pinned_workers);
 	}
 }
 

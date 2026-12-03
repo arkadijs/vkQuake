@@ -840,6 +840,95 @@ bool Sys_PinCurrentThread (int core_index)
 	return false;
 }
 
+bool Sys_PinCurrentThreadMask (const int *core_ids, int num_cores)
+{
+#if defined(PLATFORM_UNIX) && !defined(PLATFORM_OSX) && !defined(PLATFORM_BSD) && !defined(TASK_AFFINITY_NOT_AVAILABLE)
+	if (!core_ids || num_cores <= 0)
+		return false;
+
+	cpu_set_t cpuset;
+	CPU_ZERO (&cpuset);
+	for (int i = 0; i < num_cores; ++i)
+		if (core_ids[i] >= 0 && core_ids[i] < CPU_SETSIZE)
+			CPU_SET (core_ids[i], &cpuset);
+
+	return pthread_setaffinity_np (pthread_self (), sizeof (cpu_set_t), &cpuset) == 0;
+#else
+	(void)core_ids;
+	(void)num_cores;
+	return false;
+#endif
+}
+
+int Sys_GetPerformanceCores (int *core_ids, int max_cores)
+{
+#if defined(PLATFORM_UNIX) && defined(__linux__) && !defined(TASK_AFFINITY_NOT_AVAILABLE)
+	if (!core_ids || max_cores <= 0)
+		return 0;
+
+	cpu_set_t allowed_mask;
+	CPU_ZERO (&allowed_mask);
+	if (pthread_getaffinity_np (pthread_self (), sizeof (cpu_set_t), &allowed_mask) != 0)
+		return 0;
+
+	int ids[CPU_SETSIZE];
+	int weights[CPU_SETSIZE];
+	int allowed_count = 0;
+	int min_weight = INT_MAX;
+	int max_weight = 0;
+
+	for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+	{
+		if (!CPU_ISSET (cpu, &allowed_mask))
+			continue;
+
+		char  path[128];
+		int	  weight = 0;
+		FILE *f = NULL;
+
+		q_snprintf (path, sizeof (path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", cpu);
+		f = fopen (path, "r");
+		if (!f)
+		{
+			q_snprintf (path, sizeof (path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+			f = fopen (path, "r");
+		}
+		if (f)
+		{
+			if (fscanf (f, "%d", &weight) != 1)
+				weight = 0;
+			fclose (f);
+		}
+
+		if (weight > 0)
+		{
+			ids[allowed_count] = cpu;
+			weights[allowed_count] = weight;
+			allowed_count++;
+			if (weight < min_weight)
+				min_weight = weight;
+			if (weight > max_weight)
+				max_weight = weight;
+		}
+	}
+
+	if (max_weight > min_weight)
+	{
+		int perf_count = 0;
+		for (int i = 0; i < allowed_count && perf_count < max_cores; ++i)
+		{
+			if (weights[i] > min_weight)
+				core_ids[perf_count++] = ids[i];
+		}
+		return (perf_count >= 2) ? perf_count : 0;
+	}
+#else
+	(void)core_ids;
+	(void)max_cores;
+#endif
+	return 0;
+}
+
 const char *Sys_StackTrace (void)
 {
 #define MAX_STACK_FRAMES 24

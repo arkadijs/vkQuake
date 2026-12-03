@@ -162,6 +162,8 @@ void Sys_SendKeyEvents (void);
 
 // Pin the calling Thread to core core_index, return true if succcessfull
 bool Sys_PinCurrentThread (int core_index);
+bool Sys_PinCurrentThreadMask (const int *core_ids, int num_cores);
+int	 Sys_GetPerformanceCores (int *core_ids, int max_cores);
 
 // Return the stack trace at the point of this call.
 // This string is allocated by Mem_Alloc

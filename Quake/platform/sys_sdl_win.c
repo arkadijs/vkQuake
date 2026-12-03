@@ -1020,6 +1020,20 @@ bool Sys_PinCurrentThread (int core_index)
 	return true;
 }
 
+bool Sys_PinCurrentThreadMask (const int *core_ids, int num_cores)
+{
+	(void)core_ids;
+	(void)num_cores;
+	return false;
+}
+
+int Sys_GetPerformanceCores (int *core_ids, int max_cores)
+{
+	(void)core_ids;
+	(void)max_cores;
+	return 0;
+}
+
 const char *Sys_StackTrace (void)
 {
 #define MAX_STACK_FRAMES 24

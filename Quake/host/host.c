@@ -1518,6 +1518,7 @@ void Host_Init (void)
 
 	PScript_InitParticles ();
 	LOC_Init (); // for 2021 rerelease support.
+	Tasks_PinMainThread ();
 
 	host_initialized = true;
 	Con_Printf ("\n========= Quake Initialized =========\n\n");

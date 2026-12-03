@@ -36,6 +36,7 @@ typedef void (*task_func_t) (void *);
 typedef void (*task_indexed_func_t) (int, void *);
 
 void		  Tasks_Init (void);
+void		  Tasks_PinMainThread (void);
 int			  Tasks_NumWorkers (void);
 qboolean	  Tasks_IsWorker (void);
 // The current worker's index. Only valid on a worker thread.
