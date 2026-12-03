@@ -1,7 +1,27 @@
-# 🌋 vkQuake
-[![Windows CI](https://github.com/Novum/vkQuake/actions/workflows/build-windows.yml/badge.svg)](https://github.com/Novum/vkQuake/actions/workflows/build-windows.yml) [![Windows CI](https://github.com/Novum/vkQuake/actions/workflows/build-mingw.yml/badge.svg)](https://github.com/Novum/vkQuake/actions/workflows/build-mingw.yml) [![Windows CI](https://github.com/Novum/vkQuake/actions/workflows/build-msys2-clangarm64.yml/badge.svg)](https://github.com/Novum/vkQuake/actions/workflows/build-msys2-clangarm64.yml) [![Linux CI](https://github.com/Novum/vkQuake/actions/workflows/build-linux.yml/badge.svg)](https://github.com/Novum/vkQuake/actions/workflows/build-linux.yml) [![macOS CI](https://github.com/Novum/vkQuake/actions/workflows/build-mac.yml/badge.svg)](https://github.com/Novum/vkQuake/actions/workflows/build-mac.yml) [![Formatting](https://github.com/Novum/vkQuake/actions/workflows/clang-format-check.yml/badge.svg)](https://github.com/Novum/vkQuake/actions/workflows/clang-format-check.yml)
+## For Small & Integrated Devices
 
-vkQuake is a port of id Software's [Quake](https://en.wikipedia.org/wiki/Quake_(video_game)) using Vulkan instead of OpenGL for rendering. It is based on the popular [QuakeSpasm](http://quakespasm.sourceforge.net/) and [QuakeSpasm-Spiked](https://triptohell.info/moodles/qss/) ports and runs all mods compatible with QuakeSpasm like [Arcane Dimensions](http://www.moddb.com/mods/arcane-dimensions). 
+From 20 to 100+ fps at 720p on RK3588 (Mali-G610 / PanVK): this fork optimizes vkQuake for ARM64 SBCs, handhelds, and integrated/mobile Vulkan GPUs while remaining compatible with desktop GPUs.
+
+1. **Much faster startup and settings changes**: Compiled shaders (Vulkan pipelines) are now cached on disk, eliminating long "Creating pipelines" pauses on launch and whenever changing resolution or video options.
+2. **Tuned defaults on integrated GPUs** (all remain manually toggleable in the console or config):
+   * `r_oit 0` — Uses standard alpha-sorted transparency instead of Order-Independent Transparency (extra multi-layer blending passes for water/glass), cutting pass overhead on integrated GPUs.
+   * `r_ssao 0` — Disables Screen-Space Ambient Occlusion (contact shadows around models and corners) by default on integrated GPUs, as it is heavy on mobile GPUs.
+   * `r_warpsize 256` — New setting controlling animated water/lava/slime texture resolution (`128`, `256`, or `512`; defaults to `256` on integrated GPUs, `512` on discrete GPUs, resizable live in the console).
+3. **Smoother frame pacing & higher FPS**: Reduces GPU memory bandwidth overhead, speeds up liquid/world rendering, avoids unnecessary window/swapchain resets on Linux Wayland, and automatically schedules game threads on fast CPU cores on hybrid (big.LITTLE) ARM CPUs.
+4. **Benchmark timing breakdown**: Running `timedemo` with `scr_speeds 1` or `2` now prints average `cpu`, `gpu`, and `wait` milliseconds at completion.
+
+### Technical
+1. **Pipeline cache storage**: Saved per device (`pipeline_cache_<vendor>_<device>.bin`) in the OS cache directory—`$XDG_CACHE_HOME/vkQuake` or `~/.cache/vkQuake` (Linux), `~/Library/Caches/vkQuake` (macOS), or `%LOCALAPPDATA%\vkQuake` (Windows)—and retained across video restarts.
+2. **Vulkan TBDR & sync**: Sets `VK_ATTACHMENT_STORE_OP_DONT_CARE` on final scene depth and resolved MSAA color, marks scratch attachments `TRANSIENT_ATTACHMENT` / `LAZILY_ALLOCATED`, narrows swapchain acquire semaphore waits to `COLOR_ATTACHMENT_OUTPUT_BIT`, scopes pipeline barriers off `ALL_COMMANDS_BIT`, and ignores `VK_SUBOPTIMAL_KHR` / no-op Wayland resize restarts.
+3. **Compute & batching**: Generates all 5 liquid warp mip levels in a single LDS-backed compute dispatch (`cs_tex_warp.comp`) instead of per-mip `vkCmdBlitImage` passes; sorts and coalesces `multiDrawIndirect` runs; prunes unused secondary command buffers.
+4. **ARM64 & build**: Detects heterogeneous `cpu_capacity` / max-frequency topologies on Linux to pin main and worker threads to performance cores, uses ARM64 `yield` in spin-waits, and enables Release LTO (`b_lto=true`, `debug=false`).
+5. **Frame pointers**: `-fno-omit-frame-pointer` is gated on debug builds, saving a register (`rbp`) and prologue/epilogue overhead on x86-64 release builds; on Linux AArch64, AAPCS64 keeps `x29` in non-leaf frames and omits it in leaf functions regardless.
+
+---
+
+# 🌋 vkQuake
+
+vkQuake is a port of id Software's [Quake](https://en.wikipedia.org/wiki/Quake_(video_game)) using Vulkan instead of OpenGL for rendering. It is based on the popular [QuakeSpasm](http://quakespasm.sourceforge.net/) and [QuakeSpasm-Spiked](https://triptohell.info/moodles/qss/) ports and runs all mods compatible with QuakeSpasm like [Arcane Dimensions](http://www.moddb.com/mods/arcane-dimensions).
 
 Improvements over QuakeSpasm include:
 * Much better performance with multithreaded rendering and loading
@@ -79,8 +99,8 @@ vkQuake has support for playing the 2021 re-release content. Follow installation
 vkQuake shows basic usage of the API. For example it demonstrates render passes & sub passes, pipeline barriers & synchronization, compute shaders, push & specialization constants, CPU/GPU parallelism and memory pooling.
 
 ## Endianness
-vkQuake only supports **little-endian** systems. 
-The reason is, all known existing Vulkan-capable systems in the wild are little-endian. Consequently, all big-endian support from QuakeSpasm has been effectively removed. 
+vkQuake only supports **little-endian** systems.
+The reason is, all known existing Vulkan-capable systems in the wild are little-endian. Consequently, all big-endian support from QuakeSpasm has been effectively removed.
 vkQuake wouldn't even start on an big-endian system, outputting a fatal error.
 
 ## Building
@@ -221,10 +241,10 @@ Meson prefers SDL3 and falls back to SDL2 if it is not installed; add `-Duse_sdl
 
 ## Error reporting
 
-`vkQuake` is not guaranteed to be free of runtime errors. In those rare cases, the game is either quit brutally with a `Quake Error` dialog, 
-or by an `Host_Error` console message that only terminates the currently played level. 
+`vkQuake` is not guaranteed to be free of runtime errors. In those rare cases, the game is either quit brutally with a `Quake Error` dialog,
+or by an `Host_Error` console message that only terminates the currently played level.
 
-In both cases some error context is provided that can be useful for developers. See [Error reporting](error_reporting_howto.md) for details.      
+In both cases some error context is provided that can be useful for developers. See [Error reporting](error_reporting_howto.md) for details.
 
 ## Optional - Music / Soundtrack
 
@@ -233,7 +253,7 @@ In both cases some error context is provided that can be useful for developers. 
 
 The original Quake had a great soundtrack by Nine Inch Nails. Unfortunately, the Steam version does not come with the soundtrack files. The GOG-provided files need to be converted before they are ready for use. In general, you'll just need to move a "music" folder to the correct location within your vkQuake installation (.e.g `/usr/share/quake/id1/music`). Most Quake engines play nicest with soundtracks placed in the `id1/music` subfolder vs. `sound\cdtracks`
 
-QuakeSpasm, the engine vkQuake is derived from, supports OGG, MP3, FLAC, and WAV audio formats. The Linux version of QuakeSpasm/VkQuake requires external libraries: libogg or libvorbis for OGG support, libmad or libmpg123 for MP3, and libflac for FLAC. If you already have a setup that works for the engine you're currently using, then you don't necessarily have to change it. 
+QuakeSpasm, the engine vkQuake is derived from, supports OGG, MP3, FLAC, and WAV audio formats. The Linux version of QuakeSpasm/VkQuake requires external libraries: libogg or libvorbis for OGG support, libmad or libmpg123 for MP3, and libflac for FLAC. If you already have a setup that works for the engine you're currently using, then you don't necessarily have to change it.
 
 Generally, the below setup works for multiple engines, including Quakespasm/vkQuake:
 
