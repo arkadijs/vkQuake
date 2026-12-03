@@ -884,7 +884,7 @@ static void R_CreateScenePasses (main_render_pass_variant_t variant)
 	attachment_descriptions[1].samples = vulkan_globals.sample_count;
 	attachment_descriptions[1].format = vulkan_globals.depth_format;
 	attachment_descriptions[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	attachment_descriptions[1].storeOp = use_oit ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachment_descriptions[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 	attachment_descriptions[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	attachment_descriptions[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
@@ -895,7 +895,7 @@ static void R_CreateScenePasses (main_render_pass_variant_t variant)
 		attachment_descriptions[scene_attachment_index].samples = vulkan_globals.sample_count;
 		attachment_descriptions[scene_attachment_index].format = vulkan_globals.color_format;
 		attachment_descriptions[scene_attachment_index].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-		attachment_descriptions[scene_attachment_index].storeOp = use_oit ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+		attachment_descriptions[scene_attachment_index].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 	}
 
 	if (use_wboit)

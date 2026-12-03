@@ -1961,6 +1961,8 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 		for (int i = 0; i < SECONDARY_CB_MULTIPLICITY[scbx_index]; ++i)
 		{
 			cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[scbx_index][i];
+			if (!cbx->active)
+				continue;
 			R_EndDebugUtilsLabel (cbx);
 			err = vkEndCommandBuffer (cbx->cb);
 			if (err != VK_SUCCESS)
