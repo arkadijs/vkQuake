@@ -56,6 +56,8 @@ static VkDescriptorSet prepared_read[2], prepared_write[2];
 
 void R_InitSSAO (void)
 {
+	if (vulkan_globals.device_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+		r_ssao.string = "0";
 	Cvar_RegisterVariable (&r_ssao);
 	Cvar_RegisterVariable (&r_ssao_radius);
 	Cvar_RegisterVariable (&r_ssao_strength);
