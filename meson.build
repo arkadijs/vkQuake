@@ -2,12 +2,14 @@ project(
     'vkquake',
     'c',
     meson_version : '>= 1.3',
-    default_options : ['c_std=gnu11,c11', 'buildtype=release', 'strip=false', 'debug=true', 'b_ndebug=if-release', 'warning_level=1', 'werror=true'])
+    default_options : ['c_std=gnu11,c11', 'buildtype=release', 'strip=false', 'debug=false', 'b_lto=true', 'b_ndebug=if-release', 'warning_level=1', 'werror=true'])
 
 cc = meson.get_compiler('c')
 
-# Always build keeping frame pointers to get better backtraces
-add_project_arguments(cc.get_supported_arguments('-fno-omit-frame-pointer', '/Oy-'), language: 'c')
+# Keep frame pointers in debug builds to get better backtraces
+if get_option('debug')
+    add_project_arguments(cc.get_supported_arguments('-fno-omit-frame-pointer', '/Oy-'), language: 'c')
+endif
 
 # Ask linker not to locate uninitialized variables into COMMON (will use .bss then) to avoid macOS link issue
 add_project_arguments(cc.get_supported_arguments('-fno-common'), language: 'c')
