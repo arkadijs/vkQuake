@@ -140,6 +140,10 @@ typedef struct
 	int		 td_lastframe;	// to meter out one message a frame
 	int		 td_startframe; // host_framecount at start
 	float	 td_starttime;	// realtime at second frame of timedemo
+	uint64_t td_cputime_us;
+	uint64_t td_gputime_us;
+	uint64_t td_gpuwaittime_us;
+	int		 td_statframes;
 
 	// connection information
 	int				  signon; // 0 to SIGNONS

@@ -760,6 +760,13 @@ static void CL_FinishTimeDemo (void)
 	if (!time)
 		time = 1;
 	Con_Printf ("%i frames %5.1f seconds %5.1f fps\n", frames, time, frames / time);
+	if (cls.td_statframes > 0)
+	{
+		const double inv_frames_ms = 1.0 / ((double)cls.td_statframes * 1000.0);
+		Con_Printf (
+			"timedemo avg: cpu %.2f ms, gpu %.2f ms, wait %.2f ms\n", (double)cls.td_cputime_us * inv_frames_ms, (double)cls.td_gputime_us * inv_frames_ms,
+			(double)cls.td_gpuwaittime_us * inv_frames_ms);
+	}
 }
 
 /*
@@ -790,4 +797,8 @@ void CL_TimeDemo_f (void)
 	cls.timedemo = true;
 	cls.td_startframe = host_framecount;
 	cls.td_lastframe = -1; // get a new message this frame
+	cls.td_cputime_us = 0;
+	cls.td_gputime_us = 0;
+	cls.td_gpuwaittime_us = 0;
+	cls.td_statframes = 0;
 }

@@ -1499,6 +1499,13 @@ static void R_PrintStats (void)
 	const double cpu_ms = (double)rs_cputime_us / 1000.0;
 	const double gpu_ms = (double)rs_gputime_us / 1000.0;
 	const double gpu_wait_ms = (double)rs_gpuwaittime_us / 1000.0;
+	if (cls.timedemo && scr_speeds.value && host_framecount > cls.td_startframe + 1)
+	{
+		cls.td_cputime_us += rs_cputime_us;
+		cls.td_gputime_us += rs_gputime_us;
+		cls.td_gpuwaittime_us += rs_gpuwaittime_us;
+		cls.td_statframes++;
+	}
 	rs_display_numlines = 0;
 	if (r_pos.value)
 		Con_Printf (
