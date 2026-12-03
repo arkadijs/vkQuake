@@ -715,8 +715,13 @@ static void R_SubmitContexts (VkCommandBuffer command_buffer, int first_context,
 {
 	for (int scbx_index = first_context; scbx_index <= last_context; ++scbx_index)
 	{
-		for (int i = 0; i < SECONDARY_CB_MULTIPLICITY[scbx_index]; ++i)
-			vkCmdExecuteCommands (command_buffer, 1, &vulkan_globals.secondary_cb_contexts[scbx_index][i].cb);
+		const int multiplicity = R_SecondaryCBMultiplicity (scbx_index);
+		for (int i = 0; i < multiplicity; ++i)
+		{
+			cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[scbx_index][i];
+			if (cbx->active)
+				vkCmdExecuteCommands (command_buffer, 1, &cbx->cb);
+		}
 	}
 }
 
@@ -724,6 +729,7 @@ typedef struct
 {
 	subpass_type_t				 type;
 	const render_pass_binding_t *pass;
+	qboolean					 active;
 } context_binding_t;
 
 static context_binding_t context_bindings[MAIN_RENDER_PASS_VARIANT_COUNT][SCBX_NUM];
@@ -733,6 +739,7 @@ void R_ConfigureRenderContext (cb_context_t *cbx, int context, main_render_pass_
 	assert (context >= 0 && context < SCBX_NUM);
 	assert (variant >= 0 && variant < MAIN_RENDER_PASS_VARIANT_COUNT);
 	const context_binding_t *binding = &context_bindings[variant][context];
+	cbx->active = binding->active;
 	cbx->subpass_type = binding->type;
 	cbx->pipeline_variant = variant;
 	cbx->render_pass = binding->pass->render_pass[stencil];
@@ -742,9 +749,8 @@ void R_ConfigureRenderContext (cb_context_t *cbx, int context, main_render_pass_
 static void R_BindFrameContexts (main_render_pass_variant_t variant)
 {
 	const frame_desc_t *frame = &current_layout.variants[variant];
-	// Inactive contexts are still recorded, but never submitted.
 	for (int context = 0; context < SCBX_NUM; ++context)
-		context_bindings[variant][context] = (context_binding_t){SUBPASS_MAIN, R_RenderPassBinding (SUBPASS_MAIN, variant)};
+		context_bindings[variant][context] = (context_binding_t){SUBPASS_MAIN, R_RenderPassBinding (SUBPASS_MAIN, variant), false};
 	for (uint32_t i = 0; i < frame->step_count; ++i)
 	{
 		const frame_step_t *step = &frame->steps[i];
@@ -754,6 +760,7 @@ static void R_BindFrameContexts (main_render_pass_variant_t variant)
 			context_bindings[variant][context] = (context_binding_t){
 				frame->passes[step->pass].subpasses[step->subpass],
 				&physical_passes[variant][step->pass].bindings[step->subpass],
+				true,
 			};
 	}
 }

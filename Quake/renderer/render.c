@@ -1584,7 +1584,7 @@ void R_RenderView (
 		Task_AddDependency (begin_rendering_task, update_warp_textures);
 		Task_AddDependency (update_warp_textures, draw_done_task);
 
-		task_handle_t draw_world_task = Task_AllocateAndAssignIndexedFunc (R_DrawWorldTask, NUM_WORLD_CBX, &use_tasks, sizeof (use_tasks));
+		task_handle_t draw_world_task = Task_AllocateAndAssignIndexedFunc (R_DrawWorldTask, R_NumActiveWorldCBX (), &use_tasks, sizeof (use_tasks));
 		if (indirect)
 			Task_AddDependency (before_mark, draw_world_task);
 		else
@@ -1621,7 +1621,7 @@ void R_RenderView (
 			Task_Submit (draw_ssao_task);
 		}
 
-		task_handle_t draw_entities_task = Task_AllocateAndAssignIndexedFunc (R_DrawEntitiesTask, NUM_ENTITIES_CBX, &use_tasks, sizeof (use_tasks));
+		task_handle_t draw_entities_task = Task_AllocateAndAssignIndexedFunc (R_DrawEntitiesTask, R_NumActiveEntitiesCBX (), &use_tasks, sizeof (use_tasks));
 		Task_AddDependency (store_efrags, draw_entities_task);
 		Task_AddDependency (begin_rendering_task, draw_entities_task);
 

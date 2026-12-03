@@ -303,11 +303,35 @@ static const int SECONDARY_CB_MULTIPLICITY[SCBX_NUM] = {
 	[SCBX_ENTITY_SSAO] = 1,
 };
 
+int Tasks_NumWorkers (void);
+
+static inline int R_NumActiveWorldCBX (void)
+{
+	const int workers = Tasks_NumWorkers ();
+	return (workers > 0 && workers < NUM_WORLD_CBX) ? workers : NUM_WORLD_CBX;
+}
+
+static inline int R_NumActiveEntitiesCBX (void)
+{
+	const int workers = Tasks_NumWorkers ();
+	return (workers > 0 && workers < NUM_ENTITIES_CBX) ? workers : NUM_ENTITIES_CBX;
+}
+
+static inline int R_SecondaryCBMultiplicity (int scbx_index)
+{
+	if (scbx_index == SCBX_WORLD)
+		return R_NumActiveWorldCBX ();
+	if (scbx_index == SCBX_BRUSH_ENTITIES || scbx_index == SCBX_ENTITIES)
+		return R_NumActiveEntitiesCBX ();
+	return SECONDARY_CB_MULTIPLICITY[scbx_index];
+}
+
 // A command buffer and its current drawing state. Only one task uses a context
 // at a time; parallel draw tasks use separate contexts.
 typedef struct cb_context_s
 {
 	VkCommandBuffer			   cb;
+	qboolean				   active;
 	canvastype				   current_canvas;
 	VkRenderPass			   render_pass;
 	subpass_type_t			   subpass_type;

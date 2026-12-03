@@ -64,6 +64,11 @@ typedef struct
 #define MAX_INDIRECT_DRAWS 32768
 static indirectdraw_t indirect_draws[MAX_INDIRECT_DRAWS];
 static int			  used_indirect_draws = 0;
+static int			  indirect_world_end = 0;
+static int			  indirect_sky_start = 0;
+static int			  indirect_sky_end = 0;
+static int			  indirect_water_start = 0;
+static int			  indirect_water_end = 0;
 static uint32_t		  indirect_bmodel_start;
 
 #define INDIRECT_ZBIAS 1 // suport gl_zfix for nontransformed models. Costs extra indirect drawcalls
@@ -937,12 +942,31 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 	gltexture_t *lastfullbright = NULL;
 	gltexture_t *lastlightmap = NULL;
 	gltexture_t *lasttexture = NULL;
+	VkPipeline	 lastpipeline = VK_NULL_HANDLE;
 	float		 last_alpha = FLT_MAX;
 	float		 last_constant_factor = FLT_MAX;
 
-	int part_size = (used_indirect_draws + NUM_WORLD_CBX - 1) / NUM_WORLD_CBX;
-	int start = index < 0 ? 0 : part_size * index;
-	int end = index < 0 ? used_indirect_draws : q_min (part_size * (index + 1), used_indirect_draws);
+	int start, end;
+	if (draw_sky)
+	{
+		start = indirect_sky_start;
+		end = indirect_sky_end;
+	}
+	else if (draw_water)
+	{
+		start = indirect_water_start;
+		end = indirect_water_end;
+	}
+	else
+	{
+		const int active_world_cbx = R_NumActiveWorldCBX ();
+		const int part_size = (indirect_world_end + active_world_cbx - 1) / active_world_cbx;
+		start = index < 0 ? 0 : part_size * index;
+		end = index < 0 ? indirect_world_end : q_min (part_size * (index + 1), indirect_world_end);
+	}
+
+	int pending_start = 0;
+	int pending_count = 0;
 
 	for (int i = start; i < end; i++)
 	{
@@ -957,55 +981,45 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 		if (draw_sky != (texture->type == TEXTYPE_SKY))
 			continue;
 
-		if (!draw_sky && !r_lightmap_cheatsafe && lasttexture != gl_texture)
-		{
-			vulkan_globals.vk_cmd_bind_descriptor_sets (
-				cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.world_pipeline_layout.handle, 0, 1, &gl_texture->descriptor_set, 0, NULL);
-			lasttexture = gl_texture;
-		}
-
 		float alpha = 1.0f;
 		if (draw_water)
 		{
 			alpha = GL_WaterAlphaForTextureType (texture->type);
-
 			if ((alpha < 1.0f) != transparent_water)
 				continue;
-
-			if (alpha != last_alpha)
-			{
-				R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 20 * sizeof (float), 1 * sizeof (float), &alpha);
-				last_alpha = alpha;
-			}
 		}
 
-		qboolean	 fullbright_enabled = false;
-		gltexture_t *fullbright;
-		if (!draw_sky && gl_fullbrights.value && (fullbright = R_TextureAnimation (t, 0)->fullbright) && !r_lightmap_cheatsafe)
-		{
-			fullbright_enabled = true;
-			if (lastfullbright != fullbright)
-			{
-				vulkan_globals.vk_cmd_bind_descriptor_sets (
-					cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.world_pipeline_layout.handle, 2, 1, &fullbright->descriptor_set, 0, NULL);
-				lastfullbright = fullbright;
-			}
-		}
+		const qboolean	  need_bind_tex = (!draw_sky && !r_lightmap_cheatsafe && lasttexture != gl_texture);
+		const qboolean	  need_push_alpha = (draw_water && alpha != last_alpha);
+		qboolean		  fullbright_enabled = false;
+		gltexture_t		 *fullbright = NULL;
+		qboolean		  need_bind_fb = false;
+		vulkan_pipeline_t pipeline = {0};
+		qboolean		  need_bind_pipe = false;
+		float			  constant_factor = 0.0f, slope_factor = 0.0f;
+		qboolean		  need_zbias = false;
+		gltexture_t		 *lightmap_texture = NULL;
+		qboolean		  need_bind_lm = false;
 
 		if (!draw_sky)
 		{
+			if (gl_fullbrights.value && (fullbright = texture->fullbright) && !r_lightmap_cheatsafe)
+			{
+				fullbright_enabled = true;
+				need_bind_fb = (lastfullbright != fullbright);
+			}
+
 			const qboolean alpha_test = texture->type == TEXTYPE_CUTOUT;
 			const qboolean alpha_blend = alpha < 1.0f;
 			int			   pipeline_index =
 				(fullbright_enabled ? 1 : 0) + (alpha_test ? 2 : 0) + (alpha_blend ? 4 : 0) + (vid_filter.value != 0 && vid_palettize.value != 0 ? 8 : 0);
-			vulkan_pipeline_t pipeline = R_PipelineForSubpassType (
+			pipeline = R_PipelineForSubpassType (
 				cbx->subpass_type, vulkan_globals.world_pipelines[cbx->pipeline_variant][pipeline_index], vulkan_globals.world_wboit_pipelines[pipeline_index],
 				vulkan_globals.world_mboit_moment_pipelines[pipeline_index], vulkan_globals.world_mboit_composite_pipelines[pipeline_index]);
-			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			need_bind_pipe = (lastpipeline != pipeline.handle);
 
 			const qboolean is_decal = indirect_draws[i].is_decal;
-			qboolean	   use_zbias = INDIRECT_ZBIAS && gl_zfix.value && indirect_draws[i].is_bmodel && !is_decal;
-			float		   constant_factor = 0.0f, slope_factor = 0.0f;
+			const qboolean use_zbias = INDIRECT_ZBIAS && gl_zfix.value && indirect_draws[i].is_bmodel && !is_decal;
 			if (use_zbias)
 			{
 				if (vulkan_globals.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT || vulkan_globals.depth_format == VK_FORMAT_D32_SFLOAT)
@@ -1019,23 +1033,72 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 					slope_factor = -0.25f;
 				}
 			}
-			if (last_constant_factor != constant_factor)
-			{
-				vkCmdSetDepthBias (cbx->cb, constant_factor, 0.0f, slope_factor);
-				last_constant_factor = constant_factor;
-			}
+			need_zbias = (last_constant_factor != constant_factor);
 
-			const int	 lm_idx = indirect_draws[i].lightmap_idx;
-			gltexture_t *lightmap_texture = (r_fullbright_cheatsafe || lm_idx < 0) ? greylightmap : lightmaps[lm_idx].texture;
-			if (lastlightmap != lightmap_texture)
-			{
-				vulkan_globals.vk_cmd_bind_descriptor_sets (
-					cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.world_pipeline_layout.handle, 1, 1, &lightmap_texture->descriptor_set, 0, NULL);
-				lastlightmap = lightmap_texture;
-			}
+			const int lm_idx = indirect_draws[i].lightmap_idx;
+			lightmap_texture = (r_fullbright_cheatsafe || lm_idx < 0) ? greylightmap : lightmaps[lm_idx].texture;
+			need_bind_lm = (lastlightmap != lightmap_texture);
 		}
 
-		vulkan_globals.vk_cmd_draw_indexed_indirect (cbx->cb, indirect_buffer, i * sizeof (VkDrawIndexedIndirectCommand), 1, 0);
+		const qboolean state_changed = need_bind_tex || need_push_alpha || need_bind_fb || need_bind_pipe || need_zbias || need_bind_lm;
+		if (pending_count > 0 && (state_changed || i != pending_start + pending_count || !vulkan_globals.multi_draw_indirect))
+		{
+			vulkan_globals.vk_cmd_draw_indexed_indirect (
+				cbx->cb, indirect_buffer, pending_start * sizeof (VkDrawIndexedIndirectCommand), pending_count,
+				pending_count > 1 ? sizeof (VkDrawIndexedIndirectCommand) : 0);
+			pending_count = 0;
+		}
+
+		if (need_bind_tex)
+		{
+			vulkan_globals.vk_cmd_bind_descriptor_sets (
+				cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.world_pipeline_layout.handle, 0, 1, &gl_texture->descriptor_set, 0, NULL);
+			lasttexture = gl_texture;
+		}
+		if (need_push_alpha)
+		{
+			R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 20 * sizeof (float), 1 * sizeof (float), &alpha);
+			last_alpha = alpha;
+		}
+		if (need_bind_fb)
+		{
+			vulkan_globals.vk_cmd_bind_descriptor_sets (
+				cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.world_pipeline_layout.handle, 2, 1, &fullbright->descriptor_set, 0, NULL);
+			lastfullbright = fullbright;
+		}
+		if (need_bind_pipe)
+		{
+			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			lastpipeline = pipeline.handle;
+		}
+		if (need_zbias)
+		{
+			vkCmdSetDepthBias (cbx->cb, constant_factor, 0.0f, slope_factor);
+			last_constant_factor = constant_factor;
+		}
+		if (need_bind_lm)
+		{
+			vulkan_globals.vk_cmd_bind_descriptor_sets (
+				cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.world_pipeline_layout.handle, 1, 1, &lightmap_texture->descriptor_set, 0, NULL);
+			lastlightmap = lightmap_texture;
+		}
+
+		if (pending_count == 0)
+		{
+			pending_start = i;
+			pending_count = 1;
+		}
+		else
+		{
+			pending_count += 1;
+		}
+	}
+
+	if (pending_count > 0)
+	{
+		vulkan_globals.vk_cmd_draw_indexed_indirect (
+			cbx->cb, indirect_buffer, pending_start * sizeof (VkDrawIndexedIndirectCommand), pending_count,
+			pending_count > 1 ? sizeof (VkDrawIndexedIndirectCommand) : 0);
 	}
 
 	R_EndDebugUtilsLabel (cbx);
@@ -1424,6 +1487,124 @@ static void UpdateIndirectStructs (msurface_t *surf, qboolean is_bmodel, hash_ma
 		draw->is_decal = split_decal && i == 1;
 		draw->max_indices = 3 * (surf->numedges - 2);
 	}
+}
+
+typedef struct
+{
+	int		  start;
+	int		  count;
+	int		  category;
+	int		  pipe_flags;
+	int		  zbias;
+	int		  lightmap_idx;
+	uintptr_t tex_key;
+} indirect_group_t;
+
+static int CompareIndirectGroups (const void *a, const void *b)
+{
+	const indirect_group_t *ga = (const indirect_group_t *)a;
+	const indirect_group_t *gb = (const indirect_group_t *)b;
+	if (ga->category != gb->category)
+		return ga->category - gb->category;
+	if (ga->pipe_flags != gb->pipe_flags)
+		return ga->pipe_flags - gb->pipe_flags;
+	if (ga->zbias != gb->zbias)
+		return ga->zbias - gb->zbias;
+	if (ga->lightmap_idx != gb->lightmap_idx)
+		return ga->lightmap_idx - gb->lightmap_idx;
+	if (ga->tex_key != gb->tex_key)
+		return (ga->tex_key < gb->tex_key) ? -1 : 1;
+	return ga->start - gb->start;
+}
+
+static void SortIndirectDraws (lm_compute_surface_data_t *surface_data, int total_surfaces)
+{
+	indirect_world_end = 0;
+	indirect_sky_start = 0;
+	indirect_sky_end = 0;
+	indirect_water_start = 0;
+	indirect_water_end = 0;
+
+	if (!indirect_ready || used_indirect_draws <= 0)
+		return;
+
+	TEMP_ALLOC (indirect_group_t, groups, used_indirect_draws);
+	int num_groups = 0;
+	for (int pos = 0; pos < used_indirect_draws;)
+	{
+		const int	   span = (pos + 1 < used_indirect_draws && indirect_draws[pos + 1].is_decal) ? 2 : 1;
+		texture_t	  *t = indirect_draws[pos].texture;
+		const int	   category = (t->type == TEXTYPE_SKY) ? 1 : (TEXTYPE_ISLIQUID (t->type) ? 2 : 0);
+		const int	   pipe_flags = ((t->type == TEXTYPE_CUTOUT) ? 2 : 0) | (t->fullbright ? 1 : 0);
+		const int	   zbias = indirect_draws[pos].is_bmodel ? 1 : 0;
+		const int	   lm_idx = indirect_draws[pos].lightmap_idx;
+		const uintptr_t tex_key = (uintptr_t)t;
+
+		groups[num_groups++] = (indirect_group_t){pos, span, category, pipe_flags, zbias, lm_idx, tex_key};
+		pos += span;
+	}
+
+	qsort (groups, num_groups, sizeof (indirect_group_t), CompareIndirectGroups);
+
+	TEMP_ALLOC (indirectdraw_t, sorted_draws, used_indirect_draws);
+	TEMP_ALLOC (int, remap, used_indirect_draws);
+
+	int out_pos = 0;
+	qboolean sky_started = false, water_started = false;
+	for (int g = 0; g < num_groups; ++g)
+	{
+		const indirect_group_t *grp = &groups[g];
+		if (grp->category == 1 && !sky_started)
+		{
+			indirect_sky_start = out_pos;
+			sky_started = true;
+		}
+		else if (grp->category == 2 && !water_started)
+		{
+			indirect_water_start = out_pos;
+			water_started = true;
+		}
+
+		for (int s = 0; s < grp->count; ++s)
+		{
+			remap[grp->start + s] = out_pos;
+			sorted_draws[out_pos++] = indirect_draws[grp->start + s];
+		}
+
+		if (grp->category == 0)
+			indirect_world_end = out_pos;
+		else if (grp->category == 1)
+			indirect_sky_end = out_pos;
+		else
+			indirect_water_end = out_pos;
+	}
+
+	assert (out_pos == used_indirect_draws);
+	memcpy (indirect_draws, sorted_draws, used_indirect_draws * sizeof (indirectdraw_t));
+
+	for (int s = 0; s < total_surfaces; ++s)
+	{
+		const uint32_t old_idx = surface_data[s].packed_tex_edgecount & 0x7FFFu;
+		if ((int)old_idx < used_indirect_draws)
+			surface_data[s].packed_tex_edgecount = (surface_data[s].packed_tex_edgecount & ~0x7FFFu) | (uint32_t)remap[old_idx];
+	}
+
+	for (int j = 1; j < MAX_MODELS; j++)
+	{
+		qmodel_t *m = GL_UniqueBrushModel (j);
+		if (!m || m->name[0] == '*')
+			continue;
+		for (int i = 0; i < m->numsurfaces; i++)
+		{
+			msurface_t *s = &m->surfaces[i];
+			if (s->indirect_idx >= 0 && s->indirect_idx < used_indirect_draws)
+				s->indirect_idx = remap[s->indirect_idx];
+		}
+	}
+
+	TEMP_FREE (remap);
+	TEMP_FREE (sorted_draws);
+	TEMP_FREE (groups);
 }
 
 /*
@@ -2029,6 +2210,8 @@ void GL_BuildLightmaps (void)
 			surface_index += 1;
 		}
 	}
+
+	SortIndirectDraws (surface_data, surface_index);
 
 	R_StagingEndCopy ();
 

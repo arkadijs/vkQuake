@@ -1727,6 +1727,7 @@ void GL_BeginRenderingTask (void *unused)
 
 	for (int scbx_index = 0; scbx_index < SCBX_NUM; ++scbx_index)
 	{
+		const int active_multiplicity = R_SecondaryCBMultiplicity (scbx_index);
 		for (int i = 0; i < SECONDARY_CB_MULTIPLICITY[scbx_index]; ++i)
 		{
 			cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[scbx_index][i];
@@ -1741,6 +1742,10 @@ void GL_BeginRenderingTask (void *unused)
 																					 : MAIN_RENDER_PASS_STANDARD;
 				R_ConfigureRenderContext (cbx, scbx_index, main_pass_variant, main_render_pass_stencil);
 			}
+			if (i >= active_multiplicity)
+				cbx->active = false;
+			if (!cbx->active)
+				continue;
 
 			ZEROED_STRUCT (VkCommandBufferInheritanceInfo, inheritance_info);
 			inheritance_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
@@ -1999,7 +2004,7 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 		submit_info.pWaitSemaphores = &frame.acquired;
 		submit_info.signalSemaphoreCount = swapchain_acquired ? 1 : 0;
 		submit_info.pSignalSemaphores = &frame.rendered;
-		VkPipelineStageFlags wait_dst_stage_mask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+		VkPipelineStageFlags wait_dst_stage_mask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 		submit_info.pWaitDstStageMask = &wait_dst_stage_mask;
 
 		SDL_LockMutex (vulkan_globals.queue_mutex);

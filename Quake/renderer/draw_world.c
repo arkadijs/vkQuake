@@ -167,7 +167,8 @@ void R_SetupWorldCBXTexRanges (qboolean use_tasks)
 		total_world_surfs += t->chain_size[chain_world];
 	}
 
-	const int num_surfs_per_cbx = (total_world_surfs + NUM_WORLD_CBX - 1) / NUM_WORLD_CBX;
+	const int active_world_cbx = R_NumActiveWorldCBX ();
+	const int num_surfs_per_cbx = (total_world_surfs + active_world_cbx - 1) / active_world_cbx;
 	int		  current_cbx = 0;
 	int		  num_assigned_to_cbx = 0;
 	for (int i = 0; i < num_textures; ++i)
@@ -176,12 +177,12 @@ void R_SetupWorldCBXTexRanges (qboolean use_tasks)
 		if (!t || !t->texturechains[chain_world] || t->texturechains[chain_world]->flags & SURF_DRAWTILED)
 			continue;
 
-		assert (current_cbx < NUM_WORLD_CBX);
+		assert (current_cbx < active_world_cbx);
 		// TODO : quick hack to shutup MSYS2 error:
 		// error: array subscript 6 is above array bounds of 'int[6]' [-Werror=array-bounds=]
 		// world_texend[current_cbx] = i + 1;
 		// ==> potential bug or zealous compiler triggered by assert (current_cbx < NUM_WORLD_CBX); ?
-		if (current_cbx >= NUM_WORLD_CBX)
+		if (current_cbx >= active_world_cbx || current_cbx >= NUM_WORLD_CBX)
 			break;
 
 		world_texend[current_cbx] = i + 1;
@@ -189,7 +190,7 @@ void R_SetupWorldCBXTexRanges (qboolean use_tasks)
 		if (num_assigned_to_cbx >= num_surfs_per_cbx)
 		{
 			current_cbx += 1;
-			if (current_cbx < NUM_WORLD_CBX)
+			if (current_cbx < active_world_cbx && current_cbx < NUM_WORLD_CBX)
 			{
 				world_texstart[current_cbx] = i + 1;
 			}
